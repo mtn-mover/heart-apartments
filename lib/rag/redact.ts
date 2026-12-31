@@ -6,13 +6,19 @@
  */
 const CODE_PLACEHOLDER = '[Code kommt vor der Ankunft über Airbnb]';
 
-// "Code for your lockbox: 1234", "lockbox no. 5, code 1234", "PIN 12 34"
-const DOOR_CODE =
-  /((?:code|pin|lock\s?box|key\s?(?:box|safe)|schl(?:ü|ue)ssel(?:box|safe|kasten)|t(?:ü|ue)rcode)[^\d\n]{0,60}\n?[^\d\n]{0,20})\d(?:[ .\-]?\d){2,7}(?!\d)/gi;
-const HOST_PHONE = /(?:\+41|0041|0)[\s()0]*79[\s\d]{7,12}\d/g;
+const KEYWORD =
+  '(?:\\bcode|\\bpin\\b|lock\\s?box|key\\s?(?:box|safe)|schl(?:ü|ue)ssel(?:box|safe|kasten)|t(?:ü|ue)r-?code|zugangscode|zahlencode)';
+// 3–8 digits, optionally spaced ("12 34"), not part of a longer number
+const DIGITS = '(?<![\\d+])\\d(?:[ .\\-]?\\d){2,7}(?!\\d)';
+// Everything up to 80 characters after a keyword, across box numbers and
+// blank lines — over-redacting a number is fine, leaking a code is not.
+const AFTER_KEYWORD = new RegExp(`${KEYWORD}[\\s\\S]{0,80}`, 'gi');
+const BEFORE_KEYWORD = new RegExp(`${DIGITS}(?=[^\\d\\n]{0,30}${KEYWORD})`, 'gi');
+const HOST_PHONE = /(?:\+41|0041|0)[\s()0./\-]*79(?:[\s./\-]*\d){7}/g;
 
 export function redactSecrets(text: string): string {
   return text
-    .replace(DOOR_CODE, `$1${CODE_PLACEHOLDER}`)
-    .replace(HOST_PHONE, '[Kontakt über Airbnb-Messenger]');
+    .replace(HOST_PHONE, '[Kontakt über Airbnb-Messenger]')
+    .replace(AFTER_KEYWORD, (part) => part.replace(new RegExp(DIGITS, 'g'), CODE_PLACEHOLDER))
+    .replace(BEFORE_KEYWORD, CODE_PLACEHOLDER);
 }

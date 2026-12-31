@@ -222,9 +222,6 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // Clear existing documents
-  await clearDocuments();
-
   // Ingest every .docx in Bot_Info/ (folder is gitignored — the docs contain
   // WiFi passwords etc.). Name files so the apartment mapping is explicit,
   // e.g. "Wohnungsinfo HEART5 (GG18).docx" — the filename is prefixed into
@@ -234,11 +231,15 @@ async function main(): Promise<void> {
   try {
     docFiles = (await fs.readdir(botInfoDir)).filter((f) => f.toLowerCase().endsWith('.docx')).sort();
   } catch {
-    console.log('  Bot_Info/ not found — ingesting apartment data only.');
+    // handled below: no folder means no documents
   }
   if (docFiles.length === 0) {
-    console.log('  No .docx files in Bot_Info/ — ingesting apartment data only.');
+    // The live chat reads this table: never clear it without a replacement.
+    console.error('Error: no .docx files in Bot_Info/ — nothing was changed.');
+    process.exit(1);
   }
+
+  await clearDocuments();
 
   for (const file of docFiles) {
     await ingestDocument(path.join(botInfoDir, file));
