@@ -78,7 +78,7 @@
 ### Architektur
 - **LLM:** Claude Sonnet (claude-sonnet-4-20250514)
 - **Embeddings:** OpenAI text-embedding-3-small
-- **Vector-DB:** Supabase pgvector (Similarity Threshold: 0.3)
+- **Vector-DB:** Neon pgvector, Frankfurt (Similarity Threshold: 0.3)
 - **Web-Suche:** Tavily API (für aktuelle Infos)
 - **WhatsApp:** Twilio API (Fallback zu Diana)
 - **Sprachen:** Automatische Erkennung (DE/EN/FR)
@@ -94,7 +94,7 @@
 | `/app/api/whatsapp/route.ts` | WhatsApp-API |
 | `/lib/twilio.ts` | Twilio Client, Bestätigungsnachrichten |
 | `/components/chat/` | Chat-UI Komponenten |
-| `/scripts/ingest-documents.ts` | Dokumente in Supabase laden |
+| `/scripts/ingest-documents.ts` | Dokumente in Neon laden |
 | `/scripts/test-chat.ts` | Chatbot-Tests |
 | `/Bot_Info/*.docx` | Quelldokumente für RAG |
 
@@ -102,9 +102,7 @@
 ```
 ANTHROPIC_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
-NEXT_PUBLIC_SUPABASE_URL=https://xxx.supabase.co
-SUPABASE_ANON_KEY=eyJ...
-SUPABASE_SERVICE_KEY=eyJ...
+DATABASE_URL=postgresql://...
 TWILIO_ACCOUNT_SID=AC...
 TWILIO_AUTH_TOKEN=...
 TWILIO_WHATSAPP_NUMBER=whatsapp:+14155238886
@@ -224,6 +222,7 @@ Testet: WiFi, Waschmaschine, Heizung, Check-in, lokale Tipps
 ### Testing
 - Ohne Test-Script hätten wir falsche Antworten nicht gefunden
 - `npx tsx scripts/test-chat.ts` vor jedem Deploy ausführen
+- `npx tsx scripts/test-redact.ts` ebenso: Türcodes und Dianas Nummer dürfen den öffentlichen Chat nie erreichen (`lib/rag/redact.ts`)
 
 ### Vercel
 - Preview-Deployments sind durch Vercel Auth geschützt

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
-import { supabase } from '@/lib/supabase';
+import { getSql } from '@/lib/db';
+import { rateLimit } from '@/lib/rate-limit';
 import { retrieveContext, shouldSuggestDiana } from '@/lib/rag/retrieval';
 import { buildSystemPrompt } from '@/lib/rag/prompts';
 import { searchWeb } from '@/lib/rag/web-search';
@@ -115,36 +116,49 @@ function detectLanguage(text: string): string {
 
 export async function POST(request: Request) {
   try {
+    // Every request costs OpenAI + Anthropic (+ possibly Tavily) calls —
+    // bound it per IP. 30 messages per 15 min is far above real guest usage.
+    if (!(await rateLimit('chat', request, 30, 900))) {
+      return NextResponse.json({ error: 'rate_limited' }, { status: 429 });
+    }
+
     const body: ChatRequest = await request.json();
-    const { message, sessionId, conversationHistory, locale } = body;
+    const { sessionId, locale } = body;
+
+    // Guardrails against an unauthenticated cost/abuse vector: cap the message
+    // length and the client-supplied history so a single request can't drive
+    // an unbounded number/size of LLM + search calls.
+    const message = typeof body.message === 'string' ? body.message.slice(0, 2000) : '';
+    if (!message.trim()) {
+      return NextResponse.json({ error: 'empty_message' }, { status: 400 });
+    }
+    const conversationHistory = (Array.isArray(body.conversationHistory) ? body.conversationHistory : [])
+      .filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
+      .slice(-10)
+      .map((m) => ({ role: m.role, content: String(m.content ?? '').slice(0, 2000) }));
 
     // Create or get session
     let currentSessionId = sessionId;
     let knownApartment: string | null = null;
 
+    const sql = getSql();
     if (!currentSessionId) {
       // Create new session
-      const { data: session, error: sessionError } = await supabase
-        .from('chat_sessions')
-        .insert({ locale })
-        .select()
-        .single();
-
-      if (sessionError) {
+      try {
+        const rows = await sql`insert into chat_sessions (locale) values (${locale}) returning id`;
+        currentSessionId = rows[0]?.id as string | undefined;
+      } catch (sessionError) {
         console.error('Error creating session:', sessionError);
-      } else {
-        currentSessionId = session.id;
       }
     } else {
       // Load existing session to get apartment
-      const { data: session } = await supabase
-        .from('chat_sessions')
-        .select('apartment')
-        .eq('id', currentSessionId)
-        .single();
-
-      if (session?.apartment) {
-        knownApartment = session.apartment;
+      try {
+        const rows = await sql`select apartment from chat_sessions where id = ${currentSessionId}`;
+        if (rows[0]?.apartment) {
+          knownApartment = rows[0].apartment as string;
+        }
+      } catch (sessionError) {
+        console.error('Error loading session:', sessionError);
       }
     }
 
@@ -155,10 +169,9 @@ export async function POST(request: Request) {
 
       // Save apartment to session
       if (currentSessionId) {
-        await supabase
-          .from('chat_sessions')
-          .update({ apartment: knownApartment })
-          .eq('id', currentSessionId);
+        await sql`update chat_sessions set apartment = ${knownApartment} where id = ${currentSessionId}`.catch(
+          (err) => console.error('Error saving apartment:', err)
+        );
       }
     }
 
@@ -174,9 +187,8 @@ export async function POST(request: Request) {
     // Build messages array for Claude
     const messages: Anthropic.MessageParam[] = [];
 
-    // Add conversation history (last 10 messages for context)
-    const recentHistory = conversationHistory.slice(-10);
-    for (const msg of recentHistory) {
+    // Conversation history is already capped to the last 10 (see top of handler)
+    for (const msg of conversationHistory) {
       messages.push({
         role: msg.role,
         content: msg.content,
@@ -290,6 +302,34 @@ export async function POST(request: Request) {
       });
     }
 
+    // If the round cap was hit while Claude still wanted to search, its last
+    // reply has only tool_use blocks (no text). Answer those tool calls and do
+    // one final call WITHOUT tools so we always return a real text message.
+    if (response.stop_reason === 'tool_use') {
+      const pending = response.content.filter(
+        (block): block is Anthropic.ToolUseBlock => block.type === 'tool_use'
+      );
+      messages.push({ role: 'assistant', content: response.content });
+      messages.push({
+        role: 'user',
+        content: pending.map((b) => ({
+          type: 'tool_result' as const,
+          tool_use_id: b.id,
+          content: 'No further searches available — please answer with what you have.',
+        })),
+      });
+      // tools must stay declared (the history contains tool blocks);
+      // tool_choice 'none' forces a plain text answer.
+      response = await getAnthropic().messages.create({
+        model: 'claude-sonnet-5',
+        max_tokens: 1024,
+        system: systemPrompt,
+        tools: [WEB_SEARCH_TOOL],
+        tool_choice: { type: 'none' },
+        messages,
+      });
+    }
+
     // Extract text response
     const assistantResponse = response.content
       .filter((block): block is Anthropic.TextBlock => block.type === 'text')
@@ -301,22 +341,8 @@ export async function POST(request: Request) {
     const suggestContactButton = shouldSuggestDiana(confidence, message, assistantResponse);
     const finalResponse = assistantResponse;
 
-    // Save messages to chat history
-    if (currentSessionId) {
-      // Save user message
-      await supabase.from('chat_messages').insert({
-        session_id: currentSessionId,
-        role: 'user',
-        content: message,
-      });
-
-      // Save assistant message
-      await supabase.from('chat_messages').insert({
-        session_id: currentSessionId,
-        role: 'assistant',
-        content: finalResponse,
-      });
-    }
+    // Chat texts are deliberately not stored: only the session with its
+    // apartment is, so guests' messages never end up in the database.
 
     const chatResponse: ChatResponse = {
       response: finalResponse,
